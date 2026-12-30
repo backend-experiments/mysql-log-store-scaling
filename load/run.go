@@ -111,6 +111,9 @@ type Cfg struct {
 	WarmS   int     `json:"warm_s"`
 	DurS    int     `json:"dur_s"`
 	hook    func(context.Context, *World)
+	segs    []seg         // 비어 있으면 Rate 로 일정하게 만든다
+	readers []*sql.DB     // 비어 있으면 쓰기와 같은 풀에서 읽는다
+	hold    time.Duration // 조회한 뒤 커넥션을 쥔 채 기다리는 시간
 	state   *os.File
 }
 
@@ -128,6 +131,7 @@ type Res struct {
 	TailP99    float64            `json:"tail_p99_ms"`
 	OpenP99    float64            `json:"open_p99_ms"`
 	ViewLagP99 float64            `json:"view_lag_p99_ms"`
+	ViewLagMax float64            `json:"view_lag_max_ms"`
 	Missing    int64              `json:"missing_lines"`
 	Disorder   int64              `json:"disorder_lines"`
 	TailN      int64              `json:"tail_queries"`
@@ -140,6 +144,28 @@ type Res struct {
 	Err        string             `json:"err,omitempty"`
 	Pass       bool               `json:"pass"`
 	Why        string             `json:"why,omitempty"`
+}
+
+// seg 는 until 까지 초당 rate 줄을 만드는 구간이다.
+type seg struct {
+	until time.Duration
+	rate  float64
+}
+
+func (c Cfg) due(t time.Duration) int64 {
+	if len(c.segs) == 0 {
+		return int64(t.Seconds() * float64(c.Rate))
+	}
+	var n float64
+	var from time.Duration
+	for _, s := range c.segs {
+		n += (min(t, s.until) - from).Seconds() * s.rate
+		if t <= s.until {
+			break
+		}
+		from = s.until
+	}
+	return int64(n)
 }
 
 // World 는 실행 하나가 공유하는 상태다.
@@ -156,7 +182,12 @@ type World struct {
 	errMsg    atomic.Value
 }
 
-func (w *World) db(build int64) *sql.DB { return w.dbs[int(build)%len(w.dbs)] }
+func (w *World) db(build int64) *sql.DB {
+	if len(w.cfg.readers) > 0 {
+		return w.cfg.readers[int(build)%len(w.cfg.readers)]
+	}
+	return w.dbs[int(build)%len(w.dbs)]
+}
 
 var msgs []string
 var nextBuild atomic.Int64
@@ -340,12 +371,14 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 		defer wg.Done()
 		start := time.Now()
 		var made, rr, ln int64
+		var prev time.Duration
 		tmp := make([][]line, nq)
 		t := time.NewTicker(tick)
 		defer t.Stop()
 		for ctx.Err() == nil {
 			<-t.C
-			due := int64(time.Since(start).Seconds() * float64(c.Rate))
+			now := time.Since(start)
+			due, base := c.due(now), made
 			for i := range tmp {
 				tmp[i] = tmp[i][:0]
 			}
@@ -363,7 +396,8 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 					}
 				}
 				seqs[slot]++
-				at := start.Add(time.Duration(float64(made) / float64(c.Rate) * 1e9))
+				// 이번 틱에 만든 줄의 발생 시각을 틱 안에 고르게 나눈다
+				at := start.Add(prev + time.Duration(float64(now-prev)*float64(made-base+1)/float64(due-base)))
 				b := w.active[slot]
 				q := route(b)
 				tmp[q] = append(tmp[q], line{b, seqs[slot], at, level(ln), msgs[ln&8191]})
@@ -377,6 +411,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 					seqs[slot] = 0
 				}
 			}
+			prev = now
 			for i := range tmp {
 				if len(tmp[i]) > 0 {
 					w.emitted.Add(int64(len(tmp[i])))
@@ -420,6 +455,12 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 					n++
 				}
 				err = rows.Err()
+				if c.hold > 0 && ctx.Err() == nil {
+					select {
+					case <-ctx.Done():
+					case <-time.After(c.hold):
+					}
+				}
 				rows.Close()
 				if ctx.Err() != nil {
 					return
@@ -539,6 +580,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 	res.WriteP50, res.WriteP99 = writeH[1].Q(.5), writeH[1].Q(.99)
 	res.TailP50, res.TailP99, res.TailN = tailH[1].Q(.5), tailH[1].Q(.99), tailH[1].n
 	res.OpenP99, res.ViewLagP99 = openH[1].Q(.99), lagH[1].Q(.99)
+	res.ViewLagMax = lagH[1].Q(1)
 	res.Missing, res.Disorder = missing.Load(), disorder.Load()
 	if e := w.errMsg.Load(); e != nil {
 		res.Err = e.(string)

@@ -358,7 +358,74 @@ func main() {
 		reads(dbs[0], s, f, l)
 		c := base("schema-"+s, 100, 0)
 		c.Schema = s
-		limit(dbs, c, arg(3, 4000), 1)
+		if arg(3, 4000) > 0 { // 0 이면 읽기만 잰다
+			limit(dbs, c, arg(3, 4000), 1)
+		}
+	case "burst": // burst <묶음> <회차>. 평시 250줄 → 1분 동안 5,000줄 → 평시. 밀린 줄과 따라잡는 시간을 잰다.
+		dbs := open(1)
+		fresh(dbs, "pk")
+		for rep := 1; rep <= arg(3, 1); rep++ {
+			c := base("burst-"+os.Args[2], arg(2, 100), 250)
+			c.WarmS, c.DurS = 20, 1
+			c.segs = []seg{{30 * time.Second, 250}, {90 * time.Second, 5000}, {2 * time.Hour, 250}}
+			var peak int64
+			var caught float64
+			c.hook = func(ctx context.Context, w *World) {
+				t := time.Now().Add(-20 * time.Second) // 준비 20초를 더해 발생 시각표와 맞춘다
+				for time.Since(t) < 35*time.Minute && w.errMsg.Load() == nil {
+					time.Sleep(100 * time.Millisecond)
+					b := w.emitted.Load() - w.committed.Load()
+					peak = max(peak, b)
+					if s := time.Since(t); s > 90*time.Second && b <= 250 {
+						caught = math.Round((s-90*time.Second).Seconds()*10) / 10
+						break
+					}
+				}
+				time.Sleep(3 * time.Second)
+			}
+			res := Run(dbs, c)
+			emit("burst", map[string]any{"rep": rep, "batch": c.Batch, "peak_backlog": peak, "catch_up_s": caught, "res": res})
+			time.Sleep(5 * time.Second)
+		}
+	case "viewers": // viewers <쥐는 시간 ms> <시작 인원>. 저장 1,000줄/초를 유지하고, 조회 커넥션 10개로 몇 명까지 보여 주는지 찾는다.
+		dbs := open(1)
+		fresh(dbs, "pk")
+		rd, e := sql.Open("mysql", "root@tcp(db1:3306)/logdb?interpolateParams=true&max_execution_time=5000")
+		must(e)
+		rd.SetMaxOpenConns(10)
+		rd.SetMaxIdleConns(10)
+		var best []int
+		for rep := 1; rep <= 3; rep++ {
+			try := func(n int) bool {
+				c := base(fmt.Sprintf("viewers-hold-%d", arg(2, 0)), 100, 1000)
+				c.Viewers, c.Openers, c.WarmS, c.readers, c.hold = n, 0, 8, []*sql.DB{rd}, time.Duration(arg(2, 0))*time.Millisecond
+				res := Run(dbs, c)
+				emit("viewers", map[string]any{"rep": rep, "hold_ms": arg(2, 0), "viewers": n, "res": res})
+				time.Sleep(3 * time.Second)
+				return res.Pass
+			}
+			lo, hi := 0, arg(3, 250)
+			for try(hi) {
+				lo, hi = hi, hi*2
+			}
+			for lo == 0 && hi > 2 {
+				if try(hi / 2) {
+					lo = hi / 2
+				} else {
+					hi /= 2
+				}
+			}
+			for k := 0; k < 3 && lo > 0 && hi-lo > 1; k++ {
+				if m := (lo + hi) / 2; try(m) {
+					lo = m
+				} else {
+					hi = m
+				}
+			}
+			best = append(best, lo)
+		}
+		sort.Ints(best)
+		emit("viewers_limit", map[string]any{"hold_ms": arg(2, 0), "reps": best, "median": best[1]})
 	case "cache":
 		dbs := open(1)
 		create(dbs, "pk", "")
