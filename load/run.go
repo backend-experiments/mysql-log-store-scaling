@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	today      = "2030-01-31"
-	buildLines = 20000
-	linger     = 100 * time.Millisecond
-	tick       = 5 * time.Millisecond
-	tailLimit  = 2000
+	today         = "2030-01-31"
+	instanceLines = 20000
+	linger        = 100 * time.Millisecond
+	tick          = 5 * time.Millisecond
+	tailLimit     = 2000
 )
 
 // Hist 는 2% 간격 로그 버킷 히스토그램이다. 단위는 마이크로초.
@@ -63,10 +63,10 @@ func (h *Hist) Q(q float64) float64 { // 밀리초
 }
 
 type line struct {
-	build, seq int64
-	at         time.Time
-	level      string
-	msg        string
+	instance, seq int64
+	at            time.Time
+	level         string
+	msg           string
 }
 
 type queue struct {
@@ -182,15 +182,15 @@ type World struct {
 	errMsg    atomic.Value
 }
 
-func (w *World) db(build int64) *sql.DB {
+func (w *World) db(instance int64) *sql.DB {
 	if len(w.cfg.readers) > 0 {
-		return w.cfg.readers[int(build)%len(w.cfg.readers)]
+		return w.cfg.readers[int(instance)%len(w.cfg.readers)]
 	}
-	return w.dbs[int(build)%len(w.dbs)]
+	return w.dbs[int(instance)%len(w.dbs)]
 }
 
 var msgs []string
-var nextBuild atomic.Int64
+var nextInstance atomic.Int64
 
 func init() {
 	words := strings.Fields("compile module package dependency resolved download cache layer step running task finished test passed skipped artifact upload image push digest warning deprecated option class method target source output checksum verify archive release version branch commit fetch origin remote object delta workspace container registry manifest")
@@ -215,13 +215,13 @@ func level(i int64) string {
 }
 
 func insertSQL(buf []byte, ls []line, date string) []byte {
-	buf = append(buf[:0], "INSERT INTO build_log(build_id,seq,log_date,ts_ms,level,msg) VALUES "...)
+	buf = append(buf[:0], "INSERT INTO instance_log(instance_id,seq,log_date,ts_ms,level,msg) VALUES "...)
 	for i := range ls {
 		if i > 0 {
 			buf = append(buf, ',')
 		}
 		buf = append(buf, '(')
-		buf = strconv.AppendInt(buf, ls[i].build, 10)
+		buf = strconv.AppendInt(buf, ls[i].instance, 10)
 		buf = append(buf, ',')
 		buf = strconv.AppendInt(buf, ls[i].seq, 10)
 		buf = append(buf, ",'"...)
@@ -297,7 +297,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 	var missing, disorder atomic.Int64
 	var wg sync.WaitGroup
 
-	// 쓰기 연결. 빌드마다 하나면 줄마다 정해진 큐, 아무나면 DB 마다 큐 하나.
+	// 쓰기 연결. 인스턴스마다 하나면 줄마다 정해진 큐, 아무나면 DB 마다 큐 하나.
 	nq := c.Shards * c.Workers
 	if c.Assign == "any" {
 		nq = c.Shards
@@ -358,11 +358,11 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 	}
 
 	// 로그 발생. 정한 시각표대로 만들고 저장이 느려져도 멈추지 않는다.
-	const builds = 40
-	firstBuild := nextBuild.Load() + 1
-	seqs := make([]int64, builds)
-	for i := 0; i < builds; i++ {
-		id := nextBuild.Add(1)
+	const instances = 40
+	firstInstance := nextInstance.Load() + 1
+	seqs := make([]int64, instances)
+	for i := 0; i < instances; i++ {
+		id := nextInstance.Add(1)
 		w.active = append(w.active, id)
 		w.seen = append(w.seen, id)
 	}
@@ -390,7 +390,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 				slot := 0
 				if c.Skew == 0 || float64(ln%100) >= c.Skew*100 {
 					rr++
-					slot = int(rr % builds)
+					slot = int(rr % instances)
 					if c.Skew > 0 && slot == 0 {
 						slot = 1
 					}
@@ -401,10 +401,10 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 				b := w.active[slot]
 				q := route(b)
 				tmp[q] = append(tmp[q], line{b, seqs[slot], at, level(ln), msgs[ln&8191]})
-				if seqs[slot] == buildLines && !(c.Skew > 0 && slot == 0) {
-					id := nextBuild.Add(1)
+				if seqs[slot] == instanceLines && !(c.Skew > 0 && slot == 0) {
+					id := nextInstance.Add(1)
 					w.mu.Lock()
-					w.final[b] = buildLines
+					w.final[b] = instanceLines
 					w.active[slot] = id
 					w.seen = append(w.seen, id)
 					w.mu.Unlock()
@@ -428,7 +428,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 			defer wg.Done()
 			r := rand.New(rand.NewSource(int64(v)))
 			time.Sleep(time.Duration(r.Intn(1000)) * time.Millisecond)
-			b, cur, caught := w.active[v%builds], int64(0), false
+			b, cur, caught := w.active[v%instances], int64(0), false
 			for ctx.Err() == nil {
 				t0 := time.Now()
 				// 커넥션을 풀에서 직접 꺼낸다. 결과를 끝까지 읽으면 드라이버가 커넥션을 바로 돌려주므로, 쥐는 시간은 Close 를 미뤄야 만들어진다.
@@ -439,7 +439,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 					}
 					return
 				}
-				rows, err := conn.QueryContext(ctx, "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? AND seq>? AND log_date=? ORDER BY seq LIMIT ?", b, cur, today, tailLimit)
+				rows, err := conn.QueryContext(ctx, "SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=? AND seq>? AND log_date=? ORDER BY seq LIMIT ?", b, cur, today, tailLimit)
 				if err != nil {
 					conn.Close()
 					if ctx.Err() == nil {
@@ -493,7 +493,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 				w.mu.RLock()
 				f, done := w.final[b]
 				if done && cur >= f {
-					b, cur, caught = w.active[r.Intn(builds)], 0, false
+					b, cur, caught = w.active[r.Intn(instances)], 0, false
 				}
 				w.mu.RUnlock()
 				if n < tailLimit {
@@ -518,7 +518,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 				b := w.seen[r.Intn(len(w.seen))]
 				w.mu.RUnlock()
 				t0 := time.Now()
-				if _, err := drain(ctx, w.db(b), "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? AND log_date=? ORDER BY seq LIMIT 1000", b, today); err != nil {
+				if _, err := drain(ctx, w.db(b), "SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=? AND log_date=? ORDER BY seq LIMIT 1000", b, today); err != nil {
 					if ctx.Err() == nil {
 						w.fail(err)
 					}
@@ -582,7 +582,7 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 		var n int64
 		for _, db := range w.dbs {
 			var k int64
-			db.QueryRow("SELECT /*+ MAX_EXECUTION_TIME(120000) */ COUNT(*) FROM build_log WHERE build_id>=?", firstBuild).Scan(&k)
+			db.QueryRow("SELECT /*+ MAX_EXECUTION_TIME(120000) */ COUNT(*) FROM instance_log WHERE instance_id>=?", firstInstance).Scan(&k)
 			n += k
 		}
 		if d := w.committed.Load() - n; d > 0 {

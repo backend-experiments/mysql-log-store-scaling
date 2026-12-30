@@ -18,14 +18,14 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 )
 
-const cols = "build_id BIGINT NOT NULL, seq INT NOT NULL, log_date DATE NOT NULL, ts_ms BIGINT NOT NULL, level VARCHAR(5) NOT NULL, msg VARCHAR(1000) NOT NULL"
+const cols = "instance_id BIGINT NOT NULL, seq INT NOT NULL, log_date DATE NOT NULL, ts_ms BIGINT NOT NULL, level VARCHAR(5) NOT NULL, msg VARCHAR(1000) NOT NULL"
 
 var schemas = map[string]string{
-	"pk":       cols + ", PRIMARY KEY (build_id, seq, log_date)",
+	"pk":       cols + ", PRIMARY KEY (instance_id, seq, log_date)",
 	"autoinc":  "id BIGINT NOT NULL AUTO_INCREMENT, " + cols + ", PRIMARY KEY (id)",
-	"autoidx":  "id BIGINT NOT NULL AUTO_INCREMENT, " + cols + ", PRIMARY KEY (id), UNIQUE KEY build_seq (build_id, seq)",
-	"levelidx": cols + ", PRIMARY KEY (build_id, seq, log_date), KEY build_level (build_id, level, seq)",
-	"fulltext": cols + ", PRIMARY KEY (build_id, seq, log_date), FULLTEXT KEY msg_ft (msg)",
+	"autoidx":  "id BIGINT NOT NULL AUTO_INCREMENT, " + cols + ", PRIMARY KEY (id), UNIQUE KEY instance_seq (instance_id, seq)",
+	"levelidx": cols + ", PRIMARY KEY (instance_id, seq, log_date), KEY instance_level (instance_id, level, seq)",
+	"fulltext": cols + ", PRIMARY KEY (instance_id, seq, log_date), FULLTEXT KEY msg_ft (msg)",
 }
 
 var out *os.File
@@ -68,8 +68,8 @@ func open(n int) []*sql.DB {
 
 func create(dbs []*sql.DB, schema, part string) {
 	for _, db := range dbs {
-		exec(db, "DROP TABLE IF EXISTS build_log")
-		exec(db, "CREATE TABLE build_log ("+schemas[schema]+") ENGINE=InnoDB "+part)
+		exec(db, "DROP TABLE IF EXISTS instance_log")
+		exec(db, "CREATE TABLE instance_log ("+schemas[schema]+") ENGINE=InnoDB "+part)
 	}
 }
 
@@ -82,11 +82,11 @@ func partitions(days int) string {
 }
 func day(d int) string { return time.Date(2030, 1, d, 0, 0, 0, 0, time.UTC).Format("2006-01-02") }
 
-// preload 는 끝난 빌드를 채운다. 10만 줄에 1줄꼴로 드문 단어를 넣는다.
+// preload 는 종료된 인스턴스를 채운다. 10만 줄에 1줄꼴로 드문 단어를 넣는다.
 func preload(dbs []*sql.DB, lines int, date string) (first, last int64) {
-	n := lines / buildLines
-	first = nextBuild.Load() + 1
-	last = nextBuild.Add(int64(n))
+	n := lines / instanceLines
+	first = nextInstance.Load() + 1
+	last = nextInstance.Add(int64(n))
 	ids := make(chan int64, n)
 	for b := first; b <= last; b++ {
 		ids <- b
@@ -99,7 +99,7 @@ func preload(dbs []*sql.DB, lines int, date string) (first, last int64) {
 			defer wg.Done()
 			var buf []byte
 			for b := range ids {
-				for s := int64(1); s <= buildLines; s += 1000 {
+				for s := int64(1); s <= instanceLines; s += 1000 {
 					ls := make([]line, 0, 1000)
 					for q := s; q < s+1000; q++ {
 						m := msgs[(q+b*7)&8191]
@@ -119,7 +119,7 @@ func preload(dbs []*sql.DB, lines int, date string) (first, last int64) {
 }
 
 func base(name string, batch, rate int) Cfg {
-	return Cfg{Name: name, Schema: "pk", Shards: 1, Batch: batch, Workers: 8, Assign: "build", Rate: rate, Viewers: 30, Openers: 10, WarmS: 3, DurS: 12}
+	return Cfg{Name: name, Schema: "pk", Shards: 1, Batch: batch, Workers: 8, Assign: "instance", Rate: rate, Viewers: 30, Openers: 10, WarmS: 3, DurS: 12}
 }
 
 const minRate = 60
@@ -231,7 +231,7 @@ func main() {
 		dbs := open(1)
 		fresh(dbs, "pk")
 		for rep := 0; rep < 3; rep++ {
-			for _, a := range []string{"any", "build"} {
+			for _, a := range []string{"any", "instance"} {
 				c := base("assign-"+a, 100, arg(2, 4000))
 				c.Assign, c.DurS = a, 60
 				emit("assign", Run(dbs, c))
@@ -254,7 +254,7 @@ func main() {
 		gen, _ := strconv.ParseInt(string(b[:20]), 10, 64)
 		ack, _ := strconv.ParseInt(string(b[21:41]), 10, 64)
 		var n int64
-		must(dbs[0].QueryRow("SELECT COUNT(*) FROM build_log").Scan(&n))
+		must(dbs[0].QueryRow("SELECT COUNT(*) FROM instance_log").Scan(&n))
 		exec(dbs[0], "SET GLOBAL innodb_flush_log_at_trx_commit=1")
 		emit("kill", map[string]any{"name": os.Args[2], "generated": gen, "acked": ack, "in_db": n, "lost_generated": gen - n, "lost_acked": max(0, ack-n)})
 	case "delete": // delete <one|chunk|drop> <부하>
@@ -270,7 +270,7 @@ func main() {
 			rng[d][0], rng[d][1] = preload(dbs, 1000000, day(d+1))
 		}
 		size := func() (n float64) {
-			dbs[0].QueryRow("SELECT SUM(file_size)/1048576 FROM information_schema.innodb_tablespaces WHERE name LIKE 'logdb/build_log%'").Scan(&n)
+			dbs[0].QueryRow("SELECT SUM(file_size)/1048576 FROM information_schema.innodb_tablespaces WHERE name LIKE 'logdb/instance_log%'").Scan(&n)
 			return math.Round(n)
 		}
 		for d := 0; d < 3; d++ {
@@ -282,17 +282,17 @@ func main() {
 				t := time.Now()
 				switch how {
 				case "one":
-					exec(dbs[0], fmt.Sprintf("DELETE FROM build_log WHERE build_id BETWEEN %d AND %d", rng[d][0], rng[d][1]))
+					exec(dbs[0], fmt.Sprintf("DELETE FROM instance_log WHERE instance_id BETWEEN %d AND %d", rng[d][0], rng[d][1]))
 				case "chunk":
 					for {
-						r, e := dbs[0].Exec(fmt.Sprintf("DELETE FROM build_log WHERE build_id BETWEEN %d AND %d LIMIT 2000", rng[d][0], rng[d][1]))
+						r, e := dbs[0].Exec(fmt.Sprintf("DELETE FROM instance_log WHERE instance_id BETWEEN %d AND %d LIMIT 2000", rng[d][0], rng[d][1]))
 						must(e)
 						if n, _ := r.RowsAffected(); n == 0 {
 							break
 						}
 					}
 				case "drop":
-					exec(dbs[0], fmt.Sprintf("ALTER TABLE build_log DROP PARTITION d%02d", d+1))
+					exec(dbs[0], fmt.Sprintf("ALTER TABLE instance_log DROP PARTITION d%02d", d+1))
 				}
 				took = math.Round(time.Since(t).Seconds()*1000) / 1000
 			}
@@ -315,8 +315,8 @@ func main() {
 			l = b
 		}
 		for _, q := range []struct{ n, s string }{
-			{"이어 보기(20줄)", "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? AND seq>19980 %s ORDER BY seq LIMIT 2000"},
-			{"처음부터 열기(1,000줄)", "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? %s ORDER BY seq LIMIT 1000"},
+			{"이어 보기(20줄)", "SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=? AND seq>19980 %s ORDER BY seq LIMIT 2000"},
+			{"처음부터 열기(1,000줄)", "SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=? %s ORDER BY seq LIMIT 1000"},
 		} {
 			for _, withDate := range []bool{true, false} {
 				var h Hist
@@ -464,19 +464,19 @@ func explainParts(db *sql.DB, q string, b int64) (p sql.NullString) {
 
 // reads 는 초당 1,000줄을 저장하는 동안 읽기 방식별 시간과 읽은 행 수를 잰다.
 func reads(db *sql.DB, schema string, f, l int64) {
-	word := "SELECT build_id, seq, msg FROM build_log WHERE msg LIKE '%needle7f3a%' LIMIT 1000"
+	word := "SELECT instance_id, seq, msg FROM instance_log WHERE msg LIKE '%needle7f3a%' LIMIT 1000"
 	if schema == "fulltext" {
-		word = "SELECT build_id, seq, msg FROM build_log WHERE MATCH(msg) AGAINST('needle7f3a' IN BOOLEAN MODE) LIMIT 1000"
+		word = "SELECT instance_id, seq, msg FROM instance_log WHERE MATCH(msg) AGAINST('needle7f3a' IN BOOLEAN MODE) LIMIT 1000"
 	}
 	qs := []struct {
 		name, q string
 		n       int
 	}{
-		{"이어 보기(100줄)", "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=%d AND seq>19900 ORDER BY seq LIMIT 2000", 100},
-		{"처음부터 열기(1,000줄)", "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=%d ORDER BY seq LIMIT 1000", 100},
-		{"빌드 하나에서 ERROR 찾기", "SELECT seq, msg FROM build_log WHERE build_id=%d AND level='ERROR' ORDER BY seq LIMIT 1000", 100},
-		{"빌드 하나에서 단어 찾기", "SELECT seq, msg FROM build_log WHERE build_id=%d AND msg LIKE '%%needle7f3a%%' ORDER BY seq", 100},
-		{"모든 빌드에서 단어 찾기", word, 5},
+		{"이어 보기(100줄)", "SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=%d AND seq>19900 ORDER BY seq LIMIT 2000", 100},
+		{"처음부터 열기(1,000줄)", "SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=%d ORDER BY seq LIMIT 1000", 100},
+		{"인스턴스 하나에서 ERROR 찾기", "SELECT seq, msg FROM instance_log WHERE instance_id=%d AND level='ERROR' ORDER BY seq LIMIT 1000", 100},
+		{"인스턴스 하나에서 단어 찾기", "SELECT seq, msg FROM instance_log WHERE instance_id=%d AND msg LIKE '%%needle7f3a%%' ORDER BY seq", 100},
+		{"모든 인스턴스에서 단어 찾기", word, 5},
 	}
 	c := base("reads-"+schema, 100, 1000)
 	c.Schema, c.Viewers, c.Openers, c.DurS = schema, 0, 0, 1
@@ -518,7 +518,7 @@ func reads(db *sql.DB, schema string, f, l int64) {
 	emit("size", map[string]any{"schema": schema, "mb": math.Round(mb)})
 }
 
-// 서버 두 대가 각자 메모리 캐시를 갖고, 200명이 나뉘어 같은 빌드의 마지막 500줄을 1초마다 새로 고친다.
+// 서버 두 대가 각자 메모리 캐시를 갖고, 200명이 나뉘어 같은 인스턴스의 마지막 500줄을 1초마다 새로 고친다.
 type server struct {
 	db  *sql.DB
 	mu  sync.Mutex
@@ -537,7 +537,7 @@ func (s *server) get(b int64) (int64, error) {
 	}
 	s.mu.Unlock()
 	s.q.Add(1)
-	rows, err := s.db.Query("SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? ORDER BY seq DESC LIMIT 500", b)
+	rows, err := s.db.Query("SELECT seq, ts_ms, msg FROM instance_log WHERE instance_id=? ORDER BY seq DESC LIMIT 500", b)
 	if err != nil {
 		return 0, err
 	}
@@ -622,5 +622,5 @@ func cache(dbs []*sql.DB, finished int64, running bool, ttl time.Duration, rep i
 	for _, x := range perSec {
 		sum += x
 	}
-	emit("cache", map[string]any{"rep": rep, "running_build": running, "ttl_ms": ttl.Milliseconds(), "views": total.Load(), "db_queries": sum, "db_queries_per_sec": perSec, "view_p50_ms": h.Q(.5), "view_p99_ms": h.Q(.99), "first_second_p99_ms": first.Q(.99), "went_back": back.Load(), "errors": errs.Load(), "db_cpu": res.DBCPU, "write_p99_ms": res.WriteP99})
+	emit("cache", map[string]any{"rep": rep, "running_instance": running, "ttl_ms": ttl.Milliseconds(), "views": total.Load(), "db_queries": sum, "db_queries_per_sec": perSec, "view_p50_ms": h.Q(.5), "view_p99_ms": h.Q(.99), "first_second_p99_ms": first.Q(.99), "went_back": back.Load(), "errors": errs.Load(), "db_cpu": res.DBCPU, "write_p99_ms": res.WriteP99})
 }

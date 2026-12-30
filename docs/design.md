@@ -29,35 +29,35 @@ flowchart LR
   F["reports/<br/>측정 기록"]
   R -->|"조건마다 빈 DB 로 시작"| A
   R -->|"단계 실행"| L
-  L -->|"나머지가 1인 빌드"| B
-  L -->|"나머지가 0인 빌드"| A
+  L -->|"나머지가 1인 인스턴스"| B
+  L -->|"나머지가 0인 인스턴스"| A
   L -->|"CPU · 디스크 쓰기 횟수와 지연"| F
 ```
 
-어느 DB 에 저장할지는 빌드 ID 를 DB 대수로 나눈 나머지로 정합니다. 빌드 하나의 로그는 모두 한 DB 에 있으므로 이어 보기는 DB 한 대만 조회합니다.
+어느 DB 에 저장할지는 인스턴스 ID 를 DB 대수로 나눈 나머지로 정합니다. 인스턴스 하나의 로그는 모두 한 DB 에 있으므로 이어 보기는 DB 한 대만 조회합니다.
 
 ## 기본 테이블
 
 ```sql
-CREATE TABLE build_log (
-  build_id BIGINT        NOT NULL,
+CREATE TABLE instance_log (
+  instance_id BIGINT        NOT NULL,
   seq      INT           NOT NULL,
   log_date DATE          NOT NULL,
   ts_ms    BIGINT        NOT NULL,
   level    VARCHAR(5)    NOT NULL,
   msg      VARCHAR(1000) NOT NULL,
-  PRIMARY KEY (build_id, seq, log_date)
+  PRIMARY KEY (instance_id, seq, log_date)
 );
 ```
 
-InnoDB 는 기본 키 순서로 행을 저장합니다. 기본 키가 빌드 ID 로 시작하므로 빌드 하나의 로그가 순번대로 모여 있고, 이어 보기는 마지막으로 본 순번 다음부터 필요한 줄만 읽습니다.
+InnoDB 는 기본 키 순서로 행을 저장합니다. 기본 키가 인스턴스 ID 로 시작하므로 인스턴스 하나의 로그가 순번대로 모여 있고, 이어 보기는 마지막으로 본 순번 다음부터 필요한 줄만 읽습니다.
 
 ## 동적 다이어그램: 저장과 이어 보기
 
 ```mermaid
 sequenceDiagram
-    participant B as 빌드
-    participant Q as 대기열 (빌드마다 정해짐)
+    participant B as 애플리케이션 인스턴스
+    participant Q as 대기열 (인스턴스마다 정해짐)
     participant W as 쓰기 연결
     participant D as DB
     participant V as 보는 사람
@@ -72,4 +72,4 @@ sequenceDiagram
     end
 ```
 
-빌드 하나의 로그는 쓰기 연결 하나가 순서대로 저장합니다. 여러 연결이 나눠 저장하면 뒤 순번이 먼저 커밋될 수 있고, 그 순간 조회한 화면은 뒤 순번을 마지막으로 기억해 앞 순번을 다시 읽지 않습니다.
+인스턴스 하나의 로그는 쓰기 연결 하나가 순서대로 저장합니다. 여러 연결이 나눠 저장하면 뒤 순번이 먼저 커밋될 수 있고, 그 순간 조회한 화면은 뒤 순번을 마지막으로 기억해 앞 순번을 다시 읽지 않습니다.
