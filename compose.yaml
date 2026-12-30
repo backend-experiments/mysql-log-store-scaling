@@ -1,0 +1,27 @@
+# DB 마다 CPU 1개 · 메모리 1GB · 디스크 쓰기 초당 1,000회로 제한한다.
+# 노트북 한 대에서 DB 두 대를 비교하므로, 한 대가 다른 한 대의 몫까지 쓰지 못하게 하려는 값이다.
+x-db: &db
+  image: mysql:8.4.13
+  environment: { MYSQL_ALLOW_EMPTY_PASSWORD: "1", MYSQL_ROOT_HOST: "%", MYSQL_DATABASE: logdb }
+  cpus: 1.0
+  mem_limit: 1g
+  blkio_config:
+    device_write_iops: [{ path: /dev/vda, rate: 1000 }]
+  command:
+    - --innodb-buffer-pool-size=256M
+    - --innodb-redo-log-capacity=512M
+    - --max-connections=400
+    - --innodb-io-capacity=400
+    - --innodb-io-capacity-max=800
+    - --binlog-expire-logs-seconds=600
+    - --max-binlog-size=128M
+services:
+  db1: { <<: *db }
+  db2: { <<: *db }
+  load:
+    build: .
+    image: mysql-log-store-scaling-load:local
+    profiles: [tool]
+    cpus: 1.5
+    environment: [ DB1_ID, DB2_ID ]
+    volumes: [ "./reports:/reports", "/sys/fs/cgroup:/hostcg:ro" ]
