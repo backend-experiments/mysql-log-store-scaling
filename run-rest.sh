@@ -26,11 +26,15 @@ assign() { one assign 4000; }
 kills()  { for i in 1 2 3; do echo "== kill $i"; kill_case app-1 1 1 app; kill_case app-100 100 1 app; kill_case db-durable 100 1 db; kill_case db-not-durable 100 0 db; done; }
 delete() { for h in one chunk drop; do one delete $h "${RATE:-4000}"; done; }
 part()   { one partread; }
-shard()  { two shard 2 0 4000 3; one shard 1 80 4000 3; two shard 2 80 4000 3; }
+shard()  { one shard 1 0 4000 3; two shard 2 0 4000 3; one shard 1 80 4000 3; two shard 2 80 4000 3; }
 schema() { one schema pk 0; for s in autoinc autoidx levelidx fulltext; do one schema $s 4000; done; }
 cache()  { one cache; }
 burst()  { one burst 1 1; one burst 100 3; }
 viewers(){ one viewers 0 250; one viewers 1000 16; }
+hold()   { lock; one viewers 1000 16; docker compose down -v >/dev/null 2>&1; echo "== 끝 ($(date +%H:%M:%S))"; }  # 커넥션을 쥐지 못하던 결함을 고친 뒤 다시 측정
 cpu2()   { DB_CPUS=2.0 one shard 1 0 4000 1; }
-rest()   { assign; burst; shard; delete; schema; viewers; kills; cache; part; cpu2; docker compose down -v >/dev/null 2>&1; echo "== 끝 ($(date +%H:%M:%S))"; }
+# 같은 도커 VM 을 쓰는 다른 실험과 겹치지 않게 잠금 폴더를 잡는다. 폴더가 있는 환경에서만 쓴다.
+LOCK=${DOCKER_LOCK:-../_work/.docker-lock}
+lock()   { [ -d "$(dirname "$LOCK")" ] || return 0; echo "== 잠금 대기 ($(date +%H:%M:%S))"; until mkdir "$LOCK" 2>/dev/null; do sleep 5; done; echo "mysql-log-store-scaling $(date '+%F %T')" >"$LOCK/owner"; trap 'rm -f "$LOCK/owner"; rmdir "$LOCK"' EXIT; echo "== 잠금 획득 ($(date +%H:%M:%S))"; }
+rest()   { lock; assign; burst; shard; delete; schema; viewers; kills; cache; part; cpu2; docker compose down -v >/dev/null 2>&1; echo "== 끝 ($(date +%H:%M:%S))"; }
 "$@"

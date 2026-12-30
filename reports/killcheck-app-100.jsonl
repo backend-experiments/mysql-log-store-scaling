@@ -1,0 +1,3 @@
+{"data":{"acked":10243,"generated":10277,"in_db":10250,"lost_acked":0,"lost_generated":27,"name":"app-100"},"kind":"kill"}
+{"data":{"acked":10334,"generated":10360,"in_db":10334,"lost_acked":0,"lost_generated":26,"name":"app-100"},"kind":"kill"}
+{"data":{"acked":10271,"generated":10300,"in_db":10271,"lost_acked":0,"lost_generated":29,"name":"app-100"},"kind":"kill"}

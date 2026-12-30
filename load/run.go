@@ -431,8 +431,17 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 			b, cur, caught := w.active[v%builds], int64(0), false
 			for ctx.Err() == nil {
 				t0 := time.Now()
-				rows, err := w.db(b).QueryContext(ctx, "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? AND seq>? AND log_date=? ORDER BY seq LIMIT ?", b, cur, today, tailLimit)
+				// 커넥션을 풀에서 직접 꺼낸다. 결과를 끝까지 읽으면 드라이버가 커넥션을 바로 돌려주므로, 쥐는 시간은 Close 를 미뤄야 만들어진다.
+				conn, err := w.db(b).Conn(ctx)
 				if err != nil {
+					if ctx.Err() == nil {
+						w.fail(err)
+					}
+					return
+				}
+				rows, err := conn.QueryContext(ctx, "SELECT seq, ts_ms, msg FROM build_log WHERE build_id=? AND seq>? AND log_date=? ORDER BY seq LIMIT ?", b, cur, today, tailLimit)
+				if err != nil {
+					conn.Close()
 					if ctx.Err() == nil {
 						w.fail(err)
 					}
@@ -455,13 +464,16 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 					n++
 				}
 				err = rows.Err()
+				rows.Close()
+				took := time.Since(t0) // 커넥션을 기다린 시간 + 조회 시간. 쥐고 있는 시간은 뺀다
+				arrived := time.Now()
 				if c.hold > 0 && ctx.Err() == nil {
 					select {
 					case <-ctx.Done():
 					case <-time.After(c.hold):
 					}
 				}
-				rows.Close()
+				conn.Close()
 				if ctx.Err() != nil {
 					return
 				}
@@ -470,13 +482,13 @@ func Run(dbs []*sql.DB, c Cfg) Res {
 					return
 				}
 				p := phase.Load()
-				tailH[p].Add(time.Since(t0))
+				tailH[p].Add(took)
 				if n < tailLimit {
 					caught = true
 				}
 				// 처음 따라잡은 뒤부터, 받은 줄 중 가장 오래 기다린 줄이 생긴 때부터 화면 도착까지를 잰다.
 				if n > 0 && caught {
-					lagH[p].Add(time.Since(time.UnixMilli(oldest)))
+					lagH[p].Add(arrived.Sub(time.UnixMilli(oldest)))
 				}
 				w.mu.RLock()
 				f, done := w.final[b]

@@ -1,0 +1,3 @@
+{"data":{"acked":10332,"generated":10437,"in_db":10332,"lost_acked":0,"lost_generated":105,"name":"db-durable"},"kind":"kill"}
+{"data":{"acked":10400,"generated":10530,"in_db":10400,"lost_acked":0,"lost_generated":130,"name":"db-durable"},"kind":"kill"}
+{"data":{"acked":10399,"generated":10532,"in_db":10399,"lost_acked":0,"lost_generated":133,"name":"db-durable"},"kind":"kill"}

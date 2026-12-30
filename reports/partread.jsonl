@@ -1,0 +1,4 @@
+{"data":{"p50_ms":0.08,"p99_ms":0.17,"partitions":1,"query":"이어 보기(20줄)","with_date":true},"kind":"partread"}
+{"data":{"p50_ms":0.16,"p99_ms":0.23,"partitions":31,"query":"이어 보기(20줄)","with_date":false},"kind":"partread"}
+{"data":{"p50_ms":0.55,"p99_ms":0.87,"partitions":1,"query":"처음부터 열기(1,000줄)","with_date":true},"kind":"partread"}
+{"data":{"p50_ms":0.66,"p99_ms":0.87,"partitions":31,"query":"처음부터 열기(1,000줄)","with_date":false},"kind":"partread"}
